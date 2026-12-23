@@ -35,3 +35,10 @@ Kedar Kisan
 
 Developed for India AI Open 2026 — Round 2,
 Software Engineer (Backend), Build Track.
+
+## Documentation
+
+| Document | Description |
+|---|---|
+| [Requirements](docs/requirements.md) | Functional requirements, system invariants and acceptance criteria |
+| [Architecture](docs/architecture.md) | High-level design, technology decisions and reliability strategy |
