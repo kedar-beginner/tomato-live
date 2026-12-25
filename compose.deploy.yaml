@@ -1,0 +1,74 @@
+name: tomato-live-deploy
+
+x-db: &db
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: tomato
+  POSTGRES_DB: tomato_live
+  POSTGRES_PASSWORD: ${DEPLOY_DB_PASSWORD:?Set DEPLOY_DB_PASSWORD}
+
+x-runtime: &runtime
+  pull_policy: never
+  image: tomato-live:local
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 20s
+  depends_on:
+    postgres:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgis/postgis:17-3.7
+    restart: unless-stopped
+    environment:
+      <<: *db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: tomato-live:local
+    build: .
+    command: ["node", "dist/database/migrate.js"]
+    environment: *db
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *runtime
+    environment:
+      <<: *db
+      HOST: 0.0.0.0
+      PORT: "3000"
+      ENABLE_EVAL: ${ENABLE_EVAL:-false}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Set WEBHOOK_SECRET}
+      SUPPORT_AI_URL: ${SUPPORT_AI_URL:-}
+      SUPPORT_AI_MODEL: ${SUPPORT_AI_MODEL:-}
+      SUPPORT_AI_KEY: ${SUPPORT_AI_KEY:-}
+    ports:
+      - "127.0.0.1:${DEPLOY_PORT:-8080}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  worker:
+    <<: *runtime
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *db
+      DISPATCH_RADIUS_METERS: ${DISPATCH_RADIUS_METERS:-5000}
+
+volumes:
+  pgdata:
