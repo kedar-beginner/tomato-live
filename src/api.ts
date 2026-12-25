@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 import { registerErrors, requireActor } from "./modules/auth.js";
 import { registerEvaluation } from "./modules/evaluation.js";
 import { registerLocations } from "./modules/locations.js";
+import { registerOffers } from "./modules/offers.js";
 import { registerOrders } from "./modules/orders.js";
 import { registerPayments } from "./modules/payments.js";
 
@@ -26,6 +27,7 @@ export function registerApi(
         if (enableEval) registerEvaluation(api, pool);
         registerOrders(api, pool);
         registerLocations(api, pool);
+        registerOffers(api, pool);
         registerPayments(api, pool, webhookSecret);
 
         api.get("/api/me", async (request) => {
