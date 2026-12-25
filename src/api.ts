@@ -1,0 +1,37 @@
+import jwt from "@fastify/jwt";
+import type { FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import { registerErrors, requireActor } from "./modules/auth.js";
+import { registerEvaluation } from "./modules/evaluation.js";
+
+export function registerApi(
+    app: FastifyInstance,
+    pool: Pool,
+    enableEval: boolean,
+    secret: string | undefined,
+) {
+    if (!secret || secret.trim().length < 32)
+        throw new Error("JWT_SECRET must contain at least 32 characters");
+    registerErrors(app);
+    app.register(async (api) => {
+        await api.register(jwt, {
+            secret,
+            sign: { algorithm: "HS256", expiresIn: "24h" },
+            verify: { algorithms: ["HS256"] },
+        });
+        if (enableEval) registerEvaluation(api, pool);
+
+        api.get("/api/me", async (request) => {
+            const actor = await requireActor(request);
+            return { id: actor.sub, role: actor.role };
+        });
+
+        api.get("/api/admin/summary", async (request) => {
+            await requireActor(request, "admin");
+            const { rows } = await pool.query<{ status: string; count: number }>(
+                "SELECT status, count(*)::int AS count FROM orders GROUP BY status ORDER BY status",
+            );
+            return { orders: rows };
+        });
+    });
+}
