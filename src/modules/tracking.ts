@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import type { FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { ApiError, requireActor } from "./auth.js";
 
@@ -29,7 +29,11 @@ const path = z.object({ id: z.uuid().toLowerCase() });
 
 // A single statement sees assignment, position and status at the same instant.
 // Only active assignments with a recent ping can expose a rider position.
-async function snapshots(pool: Pool, ids: string[], owner: string | null = null) {
+export async function snapshots(
+    pool: Pool | PoolClient,
+    ids: string[],
+    owner: string | null = null,
+) {
     const { rows } = await pool.query<Snapshot>(
         `
     SELECT o.id,o.customer_id,o.total,o.status,f.rider_id,p.seen_at,
@@ -50,14 +54,16 @@ async function snapshots(pool: Pool, ids: string[], owner: string | null = null)
     return new Map(rows.map((row) => [row.id, row]));
 }
 
-function serialize(row: Snapshot) {
+export function etaSeconds(row: Snapshot) {
     // Estimate 20 km/h with a 1.25 road detour factor and a minute for pickup.
-    const eta =
-        row.status === "DELIVERED"
-            ? 0
-            : row.meters === null
-              ? null
-              : Math.ceil((row.meters * 1.25 * 3600) / 20000) + (row.status === "READY" ? 60 : 0);
+    return row.status === "DELIVERED"
+        ? 0
+        : row.meters === null
+          ? null
+          : Math.ceil((row.meters * 1.25 * 3600) / 20000) + (row.status === "READY" ? 60 : 0);
+}
+
+function serialize(row: Snapshot) {
     return JSON.stringify({
         type: "tracking",
         order_id: row.id,
@@ -67,7 +73,7 @@ function serialize(row: Snapshot) {
         status_history: row.status_history,
         rider_id: row.rider_id,
         location: row.seen_at ? { lat: row.lat, lng: row.lng, seen_at: row.seen_at } : null,
-        eta_seconds: eta,
+        eta_seconds: etaSeconds(row),
     });
 }
 

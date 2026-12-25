@@ -7,6 +7,7 @@ import { registerLocations } from "./modules/locations.js";
 import { registerOffers } from "./modules/offers.js";
 import { registerOrders } from "./modules/orders.js";
 import { registerPayments } from "./modules/payments.js";
+import { registerSupport } from "./modules/support.js";
 import { registerTracking } from "./modules/tracking.js";
 
 export function registerApi(
@@ -31,6 +32,7 @@ export function registerApi(
         registerOffers(api, pool);
         registerPayments(api, pool, webhookSecret);
         registerTracking(api, pool);
+        registerSupport(api, pool);
 
         api.get("/api/me", async (request) => {
             const actor = await requireActor(request);

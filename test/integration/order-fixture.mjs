@@ -4,10 +4,10 @@ import { registerApi } from "../../dist/api.js";
 import { createPool } from "../../dist/database/pool.js";
 import { transaction } from "../../dist/database/transaction.js";
 
-export async function fixture(t, webhookSecret = randomUUID()) {
+export async function fixture(t, webhookSecret = randomUUID(), jwtSecret = randomUUID()) {
     const pool = createPool(process.env);
     const app = buildApp(false, pool);
-    registerApi(app, pool, true, randomUUID(), webhookSecret);
+    registerApi(app, pool, true, jwtSecret, webhookSecret);
     const near = { lat: 26.18, lng: 91.69 };
     const res = await app.inject({
         method: "POST",
