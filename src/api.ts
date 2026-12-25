@@ -4,12 +4,14 @@ import type { Pool } from "pg";
 import { registerErrors, requireActor } from "./modules/auth.js";
 import { registerEvaluation } from "./modules/evaluation.js";
 import { registerOrders } from "./modules/orders.js";
+import { registerPayments } from "./modules/payments.js";
 
 export function registerApi(
     app: FastifyInstance,
     pool: Pool,
     enableEval: boolean,
     secret: string | undefined,
+    webhookSecret = process.env.WEBHOOK_SECRET,
 ) {
     if (!secret || secret.trim().length < 32)
         throw new Error("JWT_SECRET must contain at least 32 characters");
@@ -22,6 +24,7 @@ export function registerApi(
         });
         if (enableEval) registerEvaluation(api, pool);
         registerOrders(api, pool);
+        registerPayments(api, pool, webhookSecret);
 
         api.get("/api/me", async (request) => {
             const actor = await requireActor(request);
