@@ -63,7 +63,8 @@ export async function lockNearestSlot(db: PoolClient, orderId: string, radiusMet
  )
  AND NOT EXISTS (
    SELECT 1 FROM offers f WHERE f.order_id=o.id
-   AND (f.state IN ('PENDING','ASSIGNED') OR (f.rider_id=s.rider_id AND f.state='EXPIRED'))
+   AND (f.state IN ('PENDING','ASSIGNED') OR (f.rider_id=s.rider_id AND f.state='EXPIRED'
+       AND f.expires_at > statement_timestamp() - interval '60 seconds'))
  )
  ORDER BY distance_m,s.rider_id,s.slot_no
  LIMIT 1 FOR UPDATE OF s SKIP LOCKED`,

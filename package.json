@@ -18,7 +18,9 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "db:migrate": "npm run build && node --env-file-if-exists=.env dist/database/migrate.js",
     "test:integration": "npm run build && node --env-file-if-exists=.env --test test/integration/*.test.mjs",
-    "admin:token": "npm run build --silent && node --env-file-if-exists=.env scripts/admin-token.mjs"
+    "admin:token": "npm run build --silent && node --env-file-if-exists=.env scripts/admin-token.mjs",
+    "worker": "node --env-file-if-exists=.env dist/worker.js",
+    "worker:dev": "node --env-file-if-exists=.env --import tsx src/worker.ts"
   },
   "repository": {
     "type": "git",
