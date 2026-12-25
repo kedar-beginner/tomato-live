@@ -1,9 +1,12 @@
 import { buildApp } from "./app.js";
 import { parseEnv } from "./config/env.js";
+import { createPool } from "./database/pool.js";
 
 const config = parseEnv(process.env);
 
-const app = buildApp();
+const pool = createPool(process.env);
+
+const app = buildApp(true, pool);
 
 async function shutdown(signal: string) {
     app.log.info({ signal }, "Shutting down");
