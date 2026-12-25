@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { registerErrors, requireActor } from "./modules/auth.js";
 import { registerEvaluation } from "./modules/evaluation.js";
+import { registerOrders } from "./modules/orders.js";
 
 export function registerApi(
     app: FastifyInstance,
@@ -20,6 +21,7 @@ export function registerApi(
             verify: { algorithms: ["HS256"] },
         });
         if (enableEval) registerEvaluation(api, pool);
+        registerOrders(api, pool);
 
         api.get("/api/me", async (request) => {
             const actor = await requireActor(request);
