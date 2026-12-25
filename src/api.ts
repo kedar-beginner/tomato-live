@@ -1,3 +1,4 @@
+import { registerDocs } from "./openapi.js";
 import jwt from "@fastify/jwt";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
@@ -20,6 +21,7 @@ export function registerApi(
     if (!secret || secret.trim().length < 32)
         throw new Error("JWT_SECRET must contain at least 32 characters");
     registerErrors(app);
+    registerDocs(app, enableEval);
     app.register(async (api) => {
         await api.register(jwt, {
             secret,
