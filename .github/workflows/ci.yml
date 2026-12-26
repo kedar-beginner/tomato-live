@@ -1,0 +1,93 @@
+name: Tomato Live CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tomato-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Node 24 and PostGIS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgis/postgis:17-3.7
+        env:
+          POSTGRES_USER: tomato
+          POSTGRES_DB: tomato_ci
+          POSTGRES_PASSWORD: ephemeral-ci-only
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U tomato -d tomato_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "55432"
+      POSTGRES_USER: tomato
+      POSTGRES_DB: tomato_ci
+      POSTGRES_PASSWORD: ephemeral-ci-only
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Check types, lint and formatting
+        run: npm run check
+      - name: Check shell and JavaScript scripts
+        run: |
+          for file in scripts/*.sh; do bash -n "$file"; done
+          for file in scripts/*.mjs; do node --check "$file"; done
+      - name: Build and run unit and OpenAPI tests
+        run: npm test
+      - name: Apply migrations and verify repeatability
+        run: |
+          node dist/database/migrate.js
+          node dist/database/migrate.js
+      - name: Run integration tests without a competing worker
+        run: npm run test:integration
+
+  smoke:
+    name: Docker delivery, batching and rate limits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build stack and verify payment, dispatch, SSE, support and delivery
+        run: bash scripts/check-deployment.sh
+      - name: Verify shared pickup and both deliveries
+        run: |
+          node --env-file="$HOME/.config/tomato-live/evaluation.env" \
+            scripts/deploy-smoke.mjs http://127.0.0.1:8080 --batch
+      - name: Verify rate limiting, isolation and recovery
+        run: node scripts/check-rate-limit.mjs http://127.0.0.1:8080
+      - name: Show container status on failure
+        if: failure()
+        run: docker ps -a
+      - name: Stop the disposable stack
+        if: always()
+        run: |
+          if [[ -f "$HOME/.config/tomato-live/evaluation.env" ]]; then
+            bash scripts/check-deployment.sh stop
+          fi
