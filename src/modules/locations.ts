@@ -1,3 +1,4 @@
+import { rateLimit } from "./rate-limit.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
@@ -10,12 +11,14 @@ const location = z.strictObject({
 });
 
 export function registerLocations(api: FastifyInstance, pool: Pool) {
-    api.post("/api/riders/:id/location", async (request) => {
+    const limit = rateLimit(30);
+    api.post("/api/riders/:id/location", async (request, reply) => {
         const actor = await requireActor(request, "rider");
         const path = params.safeParse(request.params);
         if (!path.success) throw new ApiError(400, "INVALID_ID", "Expected a rider UUID");
         if (actor.sub !== path.data.id)
             throw new ApiError(403, "FORBIDDEN", "Cannot update another rider");
+        limit(reply, actor.sub);
         const input = location.safeParse(request.body);
         if (!input.success)
             throw new ApiError(

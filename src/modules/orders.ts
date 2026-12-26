@@ -1,3 +1,4 @@
+import { rateLimit } from "./rate-limit.js";
 import { lockRoute } from "./batches.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
@@ -84,8 +85,10 @@ async function record(db: PoolClient, id: string, status: Receipt["status"], act
 }
 
 export function registerOrders(api: FastifyInstance, pool: Pool) {
+    const limit = rateLimit(400);
     api.post("/api/orders", async (request, reply) => {
         const actor = await requireActor(request, "customer");
+        limit(reply, actor.sub);
         const key = z.string().trim().min(1).max(200).safeParse(request.headers["idempotency-key"]);
         if (!key.success)
             throw new ApiError(

@@ -1,3 +1,4 @@
+import { rateLimit } from "./rate-limit.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -106,8 +107,10 @@ const tools = {
 };
 
 export function registerSupport(api: FastifyInstance, pool: Pool) {
-    api.post("/api/support/ask", async (request) => {
+    const limit = rateLimit(30);
+    api.post("/api/support/ask", async (request, reply) => {
         const actor = await requireActor(request, "customer");
+        limit(reply, actor.sub);
         const parsed = body.safeParse(request.body);
         if (!parsed.success)
             throw new ApiError(

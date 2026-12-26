@@ -171,6 +171,17 @@ export function specification(evalEnabled: boolean): O.Document {
         if (options.created) responses["201"] = response("Order created", result);
         for (const code of [...(options.public ? [] : [401, 403]), ...(options.errors ?? [])])
             responses[String(code)] = response(errors[code] ?? "Error", ref("Error"));
+        if (options.errors?.includes(429)) {
+            responses["429"] = {
+                ...response(
+                    "Request budget exhausted. Retry after the indicated delay.",
+                    ref("Error"),
+                ),
+                headers: {
+                    "Retry-After": { description: "Delay in whole seconds", schema: integer(1) },
+                },
+            };
+        }
         const item = (paths[path] ??= {});
         item[method] = {
             operationId,
@@ -224,7 +235,7 @@ export function specification(evalEnabled: boolean): O.Document {
             }),
             {
                 public: true,
-                errors: [400],
+                errors: [400, 429],
                 body: {
                     ...obj({
                         riders: count,
@@ -261,7 +272,7 @@ export function specification(evalEnabled: boolean): O.Document {
         ref("Receipt"),
         {
             created: true,
-            errors: [400, 404, 409],
+            errors: [400, 404, 409, 429],
             header: header(
                 "Idempotency-Key",
                 { type: "string", minLength: 1, maxLength: 200 },
@@ -317,7 +328,7 @@ export function specification(evalEnabled: boolean): O.Document {
         {
             body: ref("Point"),
             description: "Riders with no fresh ping for 60 seconds are excluded from dispatch.",
-            errors: [400],
+            errors: [400, 429],
         },
     );
     route(
@@ -408,7 +419,7 @@ export function specification(evalEnabled: boolean): O.Document {
                     obj({ order_id: uuid, message: question }),
                 ],
             },
-            errors: [400, 404],
+            errors: [400, 404, 429],
         },
     );
     route(

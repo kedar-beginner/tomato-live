@@ -1,3 +1,4 @@
+import { rateLimit } from "./rate-limit.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { transaction } from "../database/transaction.js";
@@ -17,7 +18,8 @@ const input = z.strictObject({
 });
 
 export function registerEvaluation(app: FastifyInstance, pool: Pool) {
-    app.post("/api/eval/actors", async (request) => {
+    const limit = rateLimit(6000);
+    app.post("/api/eval/actors", async (request, reply) => {
         const parsed = input.safeParse(request.body);
         if (!parsed.success) {
             throw new ApiError(
@@ -28,6 +30,7 @@ export function registerEvaluation(app: FastifyInstance, pool: Pool) {
         }
         const { riders, restaurants, customers, near, rider_capacity } = parsed.data;
 
+        limit(reply, "evaluation", Math.max(10, riders + restaurants + customers));
         return transaction(pool, async (db) => {
             // This public test hook can never mint an admin.
             async function create(role: Exclude<Role, "admin">, n: number) {
