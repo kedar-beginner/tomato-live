@@ -1,23 +1,30 @@
+import type { Pressure } from "./surge.js";
 import type { PoolClient } from "pg";
 import { lockNearestSlot } from "./locations.js";
 
-type Job = { order_id: string; status: string };
+type Job = { order_id: string; status: string; restaurant_id: string; attempts: number };
 
 // Call inside transaction(). The optional restaurant scope isolates individual queues.
 export async function dispatchOne(
     db: PoolClient,
     radiusMeters = 5000,
-    restaurantId: string | null = null,
+    restaurantId: string | string[] | null = null,
+    pressure: Pressure[] = [],
 ) {
+    const scoped = typeof restaurantId === "string" ? [restaurantId] : restaurantId;
+    const priority = pressure.map((p) => p.restaurant_id);
+    // Give only new jobs a bounded one-second head start. Retries use
+    // their real due time. Never make a future job eligible early.
     const { rows } = await db.query<Job>(
         `
-    SELECT j.order_id,o.status
+    SELECT j.order_id,o.status,o.restaurant_id,j.attempts
     FROM jobs j JOIN orders o ON o.id=j.order_id
     WHERE j.due_at<=statement_timestamp()
-      AND ($1::uuid IS NULL OR o.restaurant_id=$1)
-    ORDER BY j.due_at,j.order_id
+      AND ($1::uuid[] IS NULL OR o.restaurant_id=ANY($1))
+    ORDER BY j.due_at - CASE WHEN j.attempts=0 AND o.restaurant_id=ANY($2::uuid[])
+        THEN interval '1 second' ELSE interval '0 seconds' END,j.due_at,j.order_id
     LIMIT 1 FOR UPDATE OF o,j SKIP LOCKED`,
-        [restaurantId],
+        [scoped, priority],
     );
     const job = rows[0];
     if (!job) return false;
@@ -52,6 +59,10 @@ export async function dispatchOne(
     if (!live.rows.length) {
         const slot = await lockNearestSlot(db, id, radiusMeters);
         if (slot) {
+            const surge =
+                job.attempts === 0
+                    ? pressure.find((p) => p.restaurant_id === job.restaurant_id)
+                    : undefined;
             // A concurrent commit can make the candidate stale. Unique indexes decide the winner.
             await db.query(
                 `
@@ -60,9 +71,14 @@ export async function dispatchOne(
         ON CONFLICT DO NOTHING RETURNING id,rider_id,expires_at
     )
     INSERT INTO order_events(order_id,kind,details)
-    SELECT $1,'OFFER_CREATED',jsonb_build_object('offer_id',id,'rider_id',rider_id,'expires_at',expires_at)
+    SELECT $1,'OFFER_CREATED',jsonb_build_object('offer_id',id,'rider_id',rider_id,'expires_at',expires_at) || $4::jsonb
     FROM created`,
-                [id, slot.rider_id, slot.slot_no],
+                [
+                    id,
+                    slot.rider_id,
+                    slot.slot_no,
+                    surge ? { surge: { ...surge, priority_ms: 1000 } } : {},
+                ],
             );
         }
     }

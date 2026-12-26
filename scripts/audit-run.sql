@@ -27,6 +27,8 @@ WITH batch AS (
 ), summary AS (
     SELECT count(*) AS orders,
         count(*) FILTER (WHERE status='DELIVERED') AS delivered,
+        (SELECT count(*) FROM events WHERE kind='OFFER_CREATED' AND details ? 'surge') AS surge_offers,
+        (SELECT count(DISTINCT details->>'batch_id') FROM events WHERE kind='BATCH_PLANNED') AS planned_batches,
         count(*) FILTER (WHERE assignments>1) AS double_assignments,
         count(*) FILTER (WHERE assignments<>1 OR deliveries<>1 OR ready IS NULL OR offered IS NULL) AS incomplete_histories,
         (SELECT count(*) FROM peaks WHERE peak>capacity OR peak>2 OR low<0) AS invalid_rider_loads,

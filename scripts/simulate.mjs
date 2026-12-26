@@ -10,6 +10,7 @@ assert(
 );
 const count = Number(process.argv[3] ?? 200);
 assert([20, 200, 300].includes(count), "Choose 20, 200 or 300 orders");
+const surge = process.argv.includes("--surge");
 const secret = process.env.WEBHOOK_SECRET;
 assert(secret, "Set WEBHOOK_SECRET");
 const run = randomUUID();
@@ -96,7 +97,7 @@ async function change(id, actor, status) {
 }
 async function place(i) {
     const buyer = customers[i],
-        shop = restaurants[i % restaurants.length];
+        shop = restaurants[surge ? 0 : i % restaurants.length];
     const { id, total, status } = await request(
         "/api/orders",
         buyer,
@@ -172,7 +173,7 @@ riders.forEach((rider, i) => {
         const angle = i * 2.4 + (now() - start) / 18000;
         const radius = 0.0002 + (i % 20) * 0.00005;
         await request(path + "/location", rider, {
-            lat: near.lat + radius * Math.sin(angle),
+            lat: near.lat + (surge ? 0.014 : 0) + radius * Math.sin(angle),
             lng: near.lng + radius * Math.cos(angle),
         });
         pings++;
@@ -238,6 +239,7 @@ console.log(
         {
             run,
             count,
+            surge,
             requests,
             pings,
             ready,

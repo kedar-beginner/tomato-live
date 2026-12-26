@@ -1,3 +1,4 @@
+import { pressureReader } from "./modules/surge.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createPool } from "./database/pool.js";
 import { transaction } from "./database/transaction.js";
@@ -13,10 +14,14 @@ for (const signal of ["SIGINT", "SIGTERM"])
         stopping = true;
     });
 
+const pressure = pressureReader(pool, radius);
 async function consume() {
     while (!stopping) {
         try {
-            const processed = await transaction(pool, (db) => dispatchOne(db, radius));
+            const snapshot = await pressure();
+            const processed = await transaction(pool, (db) =>
+                dispatchOne(db, radius, null, snapshot),
+            );
             if (!processed) await sleep(200);
         } catch (error) {
             console.error("Dispatch transaction failed", error);
