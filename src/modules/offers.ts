@@ -1,3 +1,4 @@
+import { activeBatches, lockRoute, planBatch } from "./batches.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -9,6 +10,13 @@ const offerPath = riderPath.extend({ offerId: z.uuid().toLowerCase() });
 type Offer = { offer_id: string; order_id: string };
 
 export function registerOffers(api: FastifyInstance, pool: Pool) {
+    api.get("/api/riders/:id/batches", async (request) => {
+        const path = riderPath.safeParse(request.params);
+        if (!path.success) throw new ApiError(400, "INVALID_ID", "Expected a rider UUID");
+        const rider = await requireActor(request, "rider", path.data.id);
+        return activeBatches(pool, rider.sub);
+    });
+
     api.get("/api/riders/:id/offers", async (request) => {
         const path = riderPath.safeParse(request.params);
         if (!path.success) throw new ApiError(400, "INVALID_ID", "Expected a rider UUID");
@@ -35,6 +43,7 @@ export function registerOffers(api: FastifyInstance, pool: Pool) {
         const { offerId } = path.data;
 
         return transaction(pool, async (db) => {
+            await lockRoute(db, rider.sub);
             // Serialize with dispatch and status changes before evaluating the deadline.
             const locked = await db.query<{ id: string; status: string }>(
                 `
@@ -75,6 +84,7 @@ export function registerOffers(api: FastifyInstance, pool: Pool) {
                 "INSERT INTO order_events(order_id,kind,details) VALUES ($1,'RIDER_ASSIGNED',$2)",
                 [order.id, { rider_id: rider.sub, offer_id: offerId }],
             );
+            await planBatch(db, rider.sub, order.id);
             return { order_id: order.id, offer_id: offerId, status: "ASSIGNED" };
         });
     });

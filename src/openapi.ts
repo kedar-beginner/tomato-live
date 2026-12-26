@@ -322,6 +322,34 @@ export function specification(evalEnabled: boolean): O.Document {
     );
     route(
         "get",
+        "/api/riders/{id}/batches",
+        "Dispatch",
+        "activeBatches",
+        "Rider · Active shared pickups and ordered drop-offs",
+        obj({
+            batches: array(
+                obj({
+                    batch_id: uuid,
+                    distance_m: integer(),
+                    pickup: ref("Point"),
+                    stops: array(
+                        obj({
+                            order_id: uuid,
+                            status: choice("READY", "PICKED_UP"),
+                            ...coordinate,
+                        }),
+                    ),
+                }),
+            ),
+        }),
+        {
+            description:
+                "Returns active two-order routes in suggested delivery order. Distance in meters starts at the shared pickup. Each order keeps its own lifecycle.",
+            errors: [400],
+        },
+    );
+    route(
+        "get",
         "/api/riders/{id}/offers",
         "Dispatch",
         "listOffers",

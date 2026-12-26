@@ -1,3 +1,4 @@
+import { lockRoute } from "./batches.js";
 import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
@@ -146,6 +147,7 @@ export function registerOrders(api: FastifyInstance, pool: Pool) {
             throw new ApiError(400, "INVALID_STATUS", "Expected a valid target status");
         const { status } = input.data;
         return transaction(pool, async (db) => {
+            if (actor.role === "rider") await lockRoute(db, actor.sub);
             // Serialize state changes, then read payment and assignment after taking the lock.
             await db.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [id]);
             const order = await readOrder(db, id, actor);

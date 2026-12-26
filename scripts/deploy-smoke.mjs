@@ -3,7 +3,8 @@ import { createHmac, randomUUID, randomInt } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const base = new URL(process.argv[2] ?? "http://127.0.0.1:8080");
-const flow = process.argv.includes("--flow");
+const batch = process.argv.includes("--batch");
+const flow = batch || process.argv.includes("--flow");
 async function request(path, actor, body, headers = {}) {
     const response = await fetch(new URL(path, base), {
         method: body === undefined ? "GET" : "POST",
@@ -48,42 +49,77 @@ const {
 });
 const riderPath = "/api/riders/" + rider.id;
 await request(riderPath + "/location", rider, near);
-const order = await request(
-    "/api/orders",
-    buyer,
-    { restaurant_id: shop.id, total: 15000, delivery_location: { ...near, lat: near.lat + 0.01 } },
-    { "Idempotency-Key": randomUUID() },
-);
-assert.equal(order.status, "PLACED");
-const path = "/api/orders/" + order.id;
-const raw = JSON.stringify({
-    id: randomUUID(),
-    type: "payment.succeeded",
-    data: { order_id: order.id, amount: order.total },
-});
-const ts = Math.floor(Date.now() / 1000);
-const signature = createHmac("sha256", secret)
-    .update(ts + "." + raw)
-    .digest("hex");
-await request("/api/payments/webhook", null, raw, {
-    "X-Signature": "t=" + ts + ",v1=" + signature,
-});
-async function change(actor, status) {
-    assert.equal((await request(path + "/status", actor, { status })).status, status);
+async function assign(offset) {
+    const order = await request(
+        "/api/orders",
+        buyer,
+        {
+            restaurant_id: shop.id,
+            total: 15000,
+            delivery_location: { ...near, lat: near.lat + offset },
+        },
+        { "Idempotency-Key": randomUUID() },
+    );
+    assert.equal(order.status, "PLACED");
+    const path = "/api/orders/" + order.id;
+    const raw = JSON.stringify({
+        id: randomUUID(),
+        type: "payment.succeeded",
+        data: { order_id: order.id, amount: order.total },
+    });
+    const ts = Math.floor(Date.now() / 1000);
+    const signature = createHmac("sha256", secret)
+        .update(ts + "." + raw)
+        .digest("hex");
+    await request("/api/payments/webhook", null, raw, {
+        "X-Signature": "t=" + ts + ",v1=" + signature,
+    });
+    async function change(actor, status) {
+        assert.equal((await request(path + "/status", actor, { status })).status, status);
+    }
+    await change(shop, "ACCEPTED");
+    await change(shop, "READY");
+    const start = Date.now();
+    let offer;
+    while (Date.now() - start < 15000) {
+        const result = await request(riderPath + "/offers", rider);
+        offer = result.offers.find((o) => o.order_id === order.id);
+        if (offer) break;
+        await sleep(200);
+    }
+    assert.ok(offer, "No offer within 15 seconds. Inspect worker logs.");
+    console.log("Observed offer after", Date.now() - start, "ms");
+    await request(riderPath + "/offers/" + offer.offer_id + "/accept", rider, {});
+    return { order, path, change };
 }
-await change(shop, "ACCEPTED");
-await change(shop, "READY");
-const start = Date.now();
-let offer;
-while (Date.now() - start < 15000) {
-    const result = await request(riderPath + "/offers", rider);
-    offer = result.offers.find((o) => o.order_id === order.id);
-    if (offer) break;
-    await sleep(200);
+const { order, path, change } = await assign(0.01);
+if (batch) {
+    const second = await assign(0.005);
+    const list = async () => (await request(riderPath + "/batches", rider)).batches;
+    const plans = await list();
+    assert.equal(plans.length, 1);
+    assert.deepEqual(
+        plans[0].stops.map((s) => s.order_id),
+        [second.order.id, order.id],
+    );
+    console.log(
+        "Verified shared pickup and ordered stops",
+        plans[0].batch_id,
+        plans[0].distance_m,
+        "m",
+    );
+    await change(rider, "PICKED_UP");
+    await second.change(rider, "PICKED_UP");
+    await request(riderPath + "/location", rider, { ...near, lat: near.lat + 0.005 });
+    await second.change(rider, "DELIVERED");
+    assert.deepEqual(await list(), []);
+    await request(riderPath + "/location", rider, { ...near, lat: near.lat + 0.01 });
+    await change(rider, "DELIVERED");
+    for (const url of [path, second.path])
+        assert.equal((await request(url, buyer)).status, "DELIVERED");
+    console.log("Both deliveries verified and route closed");
+    process.exit(0);
 }
-assert.ok(offer, "No offer within 15 seconds. Inspect worker logs.");
-console.log("Observed offer after", Date.now() - start, "ms");
-await request(riderPath + "/offers/" + offer.offer_id + "/accept", rider, {});
 await change(rider, "PICKED_UP");
 const track = await fetch(new URL(path + "/track", base), {
     headers: { authorization: "Bearer " + buyer.token },

@@ -14,6 +14,7 @@ type Snapshot = {
     lng: number | null;
     seen_at: Date | null;
     meters: number | null;
+    needs_pickup: boolean;
     status_history: string[];
 };
 type Subscriber = {
@@ -38,14 +39,24 @@ export async function snapshots(
         `
     SELECT o.id,o.customer_id,o.total,o.status,f.rider_id,p.seen_at,
            ST_Y(p.point::geometry) AS lat,ST_X(p.point::geometry) AS lng,
-           CASE WHEN o.status='READY' THEN
-             ST_Distance(p.point,a.home)+ST_Distance(a.home,o.destination)
-           WHEN o.status='PICKED_UP' THEN ST_Distance(p.point,o.destination)
+           (o.status='READY' OR partner.status='READY') IS TRUE AS needs_pickup,
+           CASE WHEN o.status IN ('READY','PICKED_UP') THEN
+             CASE WHEN o.status='READY' OR partner.status='READY'
+               THEN ST_Distance(p.point,a.home) ELSE 0 END
+             + ST_Distance(CASE WHEN o.status='READY' OR partner.status='READY'
+                                THEN a.home ELSE p.point END,
+                           CASE WHEN route.details->>'stop'='2' AND partner.id IS NOT NULL
+                                THEN partner.destination ELSE o.destination END)
+             + CASE WHEN route.details->>'stop'='2' AND partner.id IS NOT NULL
+                    THEN ST_Distance(partner.destination,o.destination) ELSE 0 END
            END AS meters,
            ARRAY(SELECT details->>'status' FROM order_events e
                  WHERE e.order_id=o.id AND e.kind='STATUS' ORDER BY e.id) AS status_history
     FROM orders o JOIN actors a ON a.id=o.restaurant_id
     LEFT JOIN offers f ON f.order_id=o.id AND f.state='ASSIGNED'
+    LEFT JOIN order_events route ON route.order_id=o.id AND route.kind='BATCH_PLANNED'
+    LEFT JOIN orders partner ON partner.id=(route.details->>'partner')::uuid
+         AND partner.status IN ('READY','PICKED_UP')
     LEFT JOIN positions p ON p.rider_id=f.rider_id
          AND p.seen_at>statement_timestamp()-interval '60 seconds'
     WHERE o.id=ANY($1::uuid[]) AND ($2::uuid IS NULL OR o.customer_id=$2)`,
@@ -60,7 +71,7 @@ export function etaSeconds(row: Snapshot) {
         ? 0
         : row.meters === null
           ? null
-          : Math.ceil((row.meters * 1.25 * 3600) / 20000) + (row.status === "READY" ? 60 : 0);
+          : Math.ceil((row.meters * 1.25 * 3600) / 20000) + (row.needs_pickup ? 60 : 0);
 }
 
 function serialize(row: Snapshot) {
