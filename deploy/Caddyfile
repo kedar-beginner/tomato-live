@@ -1,0 +1,10 @@
+{$PUBLIC_HOST} {
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Robots-Tag "noindex, nofollow"
+    }
+
+    redir / /docs 302
+    reverse_proxy 127.0.0.1:{$API_PORT:8080}
+}
