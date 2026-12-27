@@ -159,3 +159,52 @@ test("stale jobs are removed after assignment without generating another offer",
         ["ASSIGNED"],
     );
 });
+
+test("a stale slot candidate is rematched in the same claim without a duplicate event", async (t) => {
+    const { pool, a, b, ready, run, offers } = await setup(t);
+    const target = await ready("target");
+    const competitor = await ready("competitor");
+    await pool.query(
+        "UPDATE jobs SET due_at=clock_timestamp()+interval '1 minute' WHERE order_id=$1",
+        [competitor],
+    );
+    let injected = false;
+    await transaction(pool, async (db) => {
+        // Force the stale candidate that a concurrent commit between snapshot and
+        // row lock can produce. Keep the real unique indexes and reservation SQL.
+        const interleaved = {
+            async query(sql, args) {
+                if (!injected && sql.includes("FOR UPDATE OF s SKIP LOCKED")) {
+                    const candidate = await pool.query(sql, args);
+                    assert.equal(candidate.rows[0].rider_id, a.id);
+                    await pool.query(
+                        "INSERT INTO offers(order_id,rider_id,slot_no) VALUES ($1,$2,1)",
+                        [competitor, a.id],
+                    );
+                    injected = true;
+                    return candidate;
+                }
+                return db.query(sql, args);
+            },
+        };
+        assert.equal(await run(interleaved), true);
+    });
+    assert.ok(injected);
+    assert.deepEqual(
+        (await offers(competitor)).map((f) => f.rider_id),
+        [a.id],
+    );
+    assert.deepEqual(
+        (await offers(target)).map((f) => f.rider_id),
+        [b.id],
+    );
+    const { rows } = await pool.query(
+        `
+        SELECT j.attempts, j.due_at=f.expires_at AS exact
+        FROM jobs j JOIN offers f USING(order_id)
+        JOIN order_events e USING(order_id)
+        WHERE j.order_id=$1 AND e.kind='OFFER_CREATED'`,
+        [target],
+    );
+    assert.deepEqual(rows, [{ attempts: 1, exact: true }]);
+});

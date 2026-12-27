@@ -56,16 +56,18 @@ export async function dispatchOne(
         await db.query("DELETE FROM jobs WHERE order_id=$1", [id]);
         return true;
     }
-    if (!live.rows.length) {
+    // A competing worker can commit after our selection snapshot but before
+    // we acquire the slot lock. Refresh at READ COMMITTED only on conflict.
+    // Bound the work per claim and keep the normal delay for an empty fleet.
+    for (let attempt = 0; !live.rows.length && attempt < 3; attempt++) {
         const slot = await lockNearestSlot(db, id, radiusMeters);
-        if (slot) {
-            const surge =
-                job.attempts === 0
-                    ? pressure.find((p) => p.restaurant_id === job.restaurant_id)
-                    : undefined;
-            // A concurrent commit can make the candidate stale. Unique indexes decide the winner.
-            await db.query(
-                `
+        if (!slot) break;
+        const surge =
+            job.attempts === 0
+                ? pressure.find((p) => p.restaurant_id === job.restaurant_id)
+                : undefined;
+        const created = await db.query(
+            `
     WITH created AS (
         INSERT INTO offers(order_id,rider_id,slot_no) VALUES ($1,$2,$3)
         ON CONFLICT DO NOTHING RETURNING id,rider_id,expires_at
@@ -73,14 +75,14 @@ export async function dispatchOne(
     INSERT INTO order_events(order_id,kind,details)
     SELECT $1,'OFFER_CREATED',jsonb_build_object('offer_id',id,'rider_id',rider_id,'expires_at',expires_at) || $4::jsonb
     FROM created`,
-                [
-                    id,
-                    slot.rider_id,
-                    slot.slot_no,
-                    surge ? { surge: { ...surge, priority_ms: 1000 } } : {},
-                ],
-            );
-        }
+            [
+                id,
+                slot.rider_id,
+                slot.slot_no,
+                surge ? { surge: { ...surge, priority_ms: 1000 } } : {},
+            ],
+        );
+        if (created.rowCount === 1) break;
     }
     // Reuse the durable job as the expiry timer. No open transaction while waiting.
     await db.query(
