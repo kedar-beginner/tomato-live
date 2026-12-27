@@ -2,7 +2,7 @@
 
 [![Tomato Live CI](https://github.com/kedar-beginner/tomato-live/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kedar-beginner/tomato-live/actions/workflows/ci.yml)
 
-**[Interactive API](https://tomato.13.211.237.115.sslip.io/docs)** · [OpenAPI JSON](https://tomato.13.211.237.115.sslip.io/openapi.json) · [Run locally](#run-locally) · [Benchmark report](docs/benchmark-results.md)
+**[Interactive API](https://tomato.13.211.237.115.sslip.io/docs)** · [OpenAPI JSON](https://tomato.13.211.237.115.sslip.io/openapi.json) · [Run locally](#run-locally) · [Architecture](ARCHITECTURE.md) · [Benchmark report](docs/benchmark-results.md)
 
 Tomato Live matches ready orders to nearby riders, reserves carrying capacity and streams delivery progress to customers. A separate worker handles dispatch. PostgreSQL enforces the two rules that matter when workers race — one live offer per order and one per rider slot.
 
@@ -40,6 +40,39 @@ node --env-file="${XDG_CONFIG_HOME:-$HOME/.config}/tomato-live/evaluation.env" \
 
 > **Evaluation only.** The helper enables test actor creation and uses a shared mock payment key. Use synthetic data. Keep the generated environment file outside Git. For a private deployment, disable evaluation and use independent credentials. See [deployment](docs/deployment.md) and [EC2 with HTTPS](docs/ec2.md).
 
+## Test logins and configuration
+
+The evaluation API issues short-lived JWTs instead of using shared login passwords. To get one customer, restaurant and rider, run the following on the local stack or use the same body in Swagger at `POST /api/eval/actors`.
+
+```bash
+BASE_URL=http://127.0.0.1:8080
+curl -fsS "$BASE_URL/api/eval/actors" \
+  -H 'Content-Type: application/json' \
+  -d '{"riders":1,"restaurants":1,"customers":1,"near":{"lat":26.18,"lng":91.69},"rider_capacity":2}'
+```
+
+Use `customers[0].token` to place and track an order, `restaurants[0].token` to accept it after payment and mark it READY, and `riders[0].token` for location, offers and delivery. Each entry includes an ID. The rider also has a capacity. These tokens expire after 24 hours. Use **Authorize** in Swagger and check `GET /api/me` when changing roles. Keep tokens out of logs and screenshots.
+
+Admin access is operator-only. For a development database configured with the same JWT secret as the development API, run `npm ci`, `npm run db:migrate` and `npm run admin:token`. The command creates an admin and prints a one-hour token. The public evaluation hook cannot create admins.
+
+- **Development** — copy [`.env.example`](.env.example) to `.env` if you have no local configuration. Set the PostgreSQL connection values, a random `JWT_SECRET` of at least 32 characters and a mock `WEBHOOK_SECRET`. Set `ENABLE_EVAL=true` only for testing. Start the API and worker separately with `npm run dev` and `npm run worker:dev` after migration.
+- **Evaluation** — the quick start uses a separate generated `evaluation.env` file. It configures the contest's shared mock signing key and enables the actor hook. The [payment example](scripts/deploy-smoke.mjs) signs the timestamp, a dot and the exact JSON bytes sent. A duplicate payment returns HTTP 409 without recording a second event.
+- **Errors** — API errors use `{"error":{"code":"...","message":"...","request_id":"..."}}`. For a throttled request, wait for `Retry-After` and retain the original creation key.
+
+## Feature status
+
+| Area | Implementation | Evidence |
+| --- | --- | --- |
+| M1 · Authentication | Four JWT roles, ownership checks and input validation | [Actor tests](test/integration/actors.test.mjs) |
+| M2 · Orders | Customer-scoped idempotency and guarded transitions | [Order tests](test/integration/orders.test.mjs) |
+| M3 · Locations | PostGIS proximity search and 60-second freshness rule | [Location tests](test/integration/locations.test.mjs) |
+| M4 · Dispatch | Durable jobs, slot reservations and 30-second deadlines | [Worker races](test/integration/dispatch.test.mjs) · [Acceptance races](test/integration/offers.test.mjs) |
+| M5 · Tracking | Customer SSE snapshots and route-aware ETA | [Stream tests](test/integration/tracking.test.mjs) |
+| M6 · Payments | Signed raw body, replay protection and payment gate | [Webhook tests](test/integration/payments.test.mjs) |
+| M7 · Support | Two order tools and admin delay classification | [Support tests](test/integration/support.test.mjs) |
+| G1 and G2 | Concurrent integration tests and moving-rider simulator | [Run 200 orders with 100 riders](docs/benchmark.md) |
+| Bonuses | Two-order routes, surge priority and identity-based throttling | [Batching](test/integration/batches.test.mjs) · [Surge](test/integration/surge.test.mjs) · [Limits](test/integration/rate-limit.test.mjs) |
+
 ## How dispatch works
 
 ```mermaid
@@ -55,7 +88,7 @@ flowchart LR
 
 1. **Place and pay.** The customer sends an `Idempotency-Key`. A unique customer/key pair protects retries. The API checks a timestamped HMAC over the original payment body, validates the amount and records payment once. The restaurant can then accept the order.
 2. **Queue work.** The restaurant marks the order READY. The transaction writes the status, history and dispatch job together. The API can return while the worker searches for a rider.
-3. **Reserve capacity.** Workers use `FOR UPDATE SKIP LOCKED` to claim due work. PostGIS ranks eligible riders by distance from the restaurant within a default 5 km radius. Positions expire after 60 seconds. Pending offers and accepted assignments both occupy slots.
+3. **Reserve capacity.** Workers use `FOR UPDATE SKIP LOCKED` to claim due work. PostGIS ranks eligible riders by distance from the restaurant within a default 5 km radius. After 60 seconds without a ping, the rider becomes ineligible for new offers. The latest position stays in the database. Pending offers and accepted assignments both occupy slots.
 4. **Resolve contention.** If another transaction wins a slot, the worker can reselect within the same claim, up to three attempts total. Partial unique indexes protect both the order and the slot. With no candidate, the job becomes due again in one second.
 5. **Accept or expire.** The rider has 30 seconds. Acceptance checks the deadline after acquiring the lock. The job doubles as an expiry timer, so no transaction stays open while the rider decides. An expired offer remains in history and the worker can offer the order again.
 6. **Deliver.** Assignment leaves the order READY until pickup. The assigned rider submits PICKED_UP and DELIVERED. Delivery releases the slot and closes the customer stream.
@@ -70,14 +103,17 @@ Use the [interactive contract](https://tomato.13.211.237.115.sslip.io/docs) for 
 | --- | --- | --- |
 | Evaluator | `POST /api/eval/actors` | Create synthetic customers, restaurants and riders with role-scoped tokens |
 | Customer | `POST /api/orders` | Place an order with an idempotency key |
+| Authorized order participant or admin | `GET /api/orders/{id}` | Read current status, ID and total after creation or retry |
 | Payment provider | `POST /api/payments/webhook` | Submit a signed payment event |
-| Restaurant or assigned rider | `POST /api/orders/{id}/status` | Advance the order through permitted transitions |
+| Restaurant or assigned rider | `POST /api/orders/{id}/status` | Restaurant accepts and marks READY. Assigned rider picks up and delivers. |
+| Owning customer, restaurant or admin | `POST /api/orders/{id}/status` | Cancel a PLACED or ACCEPTED order. |
 | Rider | `POST /api/riders/{id}/location` | Refresh position every five seconds |
 | Rider | `GET /api/riders/{id}/offers` | Read pending, unexpired offers |
 | Rider | `POST /api/riders/{id}/offers/{offerId}/accept` | Accept an offer owned by this rider |
 | Rider | `GET /api/riders/{id}/batches` | Inspect a shared pickup and suggested stop sequence |
 | Customer | `GET /api/orders/{id}/track` | Stream order snapshots over SSE |
 | Customer | `POST /api/support/ask` | Ask for tracking or a delay explanation |
+| Admin | `GET /api/admin/orders/{id}/delay` | Inspect the current delay classification and supporting facts |
 | Admin | `GET /api/admin/summary` | Inspect operations across orders |
 
 ### Watch an active order
@@ -96,7 +132,7 @@ The first message contains the current state. Reconnecting returns a fresh snaps
 
 - **[Batching](docs/batching.md)** pairs compatible orders after acceptance without holding the first order for a partner. A shared pickup, a maximum 1.5 km drop gap and a detour limit govern pairing.
 - **[Surge priority](docs/surge.md)** gives eligible first attempts a one-second ordering advantage when nearby demand exceeds free slots. The same distance and capacity checks still apply.
-- **[Customer support](docs/support.md)** uses a local naive Bayes classifier or an optional function-calling provider to choose a tracking or delay tool. The server checks ownership and builds the answer from recorded facts. No external AI key is required for the demo.
+- **[Customer support](docs/support.md)** uses a local naive Bayes classifier or an optional function-calling provider to choose a tracking or delay tool. The server checks ownership, calls `get_order_tracking` or `explain_order_delay`, and builds the answer from recorded facts. No external AI key is required for the demo.
 - **[Rate limits](docs/rate-limits.md)** separate rider and customer budgets. A throttled client receives HTTP 429 with `Retry-After`.
 
 ## Performance and correctness
@@ -129,4 +165,9 @@ Run `npm ci`, `npm run check` and `npm test` for local checks. For integration t
 
 The evaluation stack runs on one host. A host outage interrupts service. Rate limits are process-local, and ETA estimates use geographic distance and a fixed speed. Running multiple API replicas would require shared rate-limit accounting for a global budget.
 
-[Requirements](docs/requirements.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md)
+## AI usage log
+
+- **Implementation** — I used ChatGPT and Codex to explore design choices and generate backend patches, tests and benchmark scripts.
+- **Verification and deployment** — I used AI to troubleshoot deployment issues, interpret benchmark results and draft documentation.
+
+[Requirements](docs/requirements.md) · [Architecture](ARCHITECTURE.md) · [Deployment](docs/deployment.md)
